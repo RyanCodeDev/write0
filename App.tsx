@@ -15,12 +15,19 @@ import {
   Share,
   ClipboardPen,
   AlignCenter,
+  Database,
+  FileText,
+  Save,
 } from 'lucide-react';
 import { Tooltip } from './components/Tooltip';
 import { HelpModal } from './components/HelpModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { DropboxAuth } from './components/DropboxAuth';
+import { DropboxFileBrowser } from './components/DropboxFileBrowser';
 import { exportToHTML, exportToText, exportToPDF } from './utils/exportUtils';
 import { readJson, writeJson, STORAGE_KEYS } from './utils/storageUtils';
+import { dropboxManager, DropboxFile } from './utils/dropboxUtils';
+import toast, { Toaster } from 'react-hot-toast';
 
 const App: React.FC = () => {
   const hasShownStorageErrorRef = useRef(false);
@@ -54,10 +61,20 @@ const App: React.FC = () => {
       showPreview: false,
       showSidebar: true,
       highlightPastedText: true,
+      storageMode: 'local',
     };
 
     return readJson<AppSettings>(STORAGE_KEYS.settings, fallback);
   });
+
+  // Auth state
+  const [isAuthenticating, setIsAuthenticating] = useState(() => {
+    return window.location.pathname === '/auth';
+  });
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // File browser state
+  const [showFileBrowser, setShowFileBrowser] = useState(false);
 
   // Distraction free typing state
   const [isTyping, setIsTyping] = useState(false);
@@ -312,10 +329,92 @@ const App: React.FC = () => {
     setShowExportMenu(false);
   };
 
+  const handleSwitchStorageMode = async () => {
+    if (settings.storageMode === 'local') {
+      // Switching to Dropbox
+      try {
+        setIsAuthenticating(true);
+        const authUrl = await dropboxManager.getAuthorizationUrl();
+        window.location.href = authUrl;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to start authentication';
+        setAuthError(message);
+        setIsAuthenticating(false);
+      }
+    } else {
+      // Switching back to local
+      if (window.confirm('Switch to local storage? Your Dropbox documents will still be accessible in Dropbox, but you\'ll see your local documents.')) {
+        await dropboxManager.logout();
+        setSettings((s) => ({ ...s, storageMode: 'local' }));
+      }
+    }
+  };
+
+  const handleSelectDropboxFile = async (file: DropboxFile) => {
+    try {
+      const content = await dropboxManager.readFile(file.path);
+      const newDoc: Document = {
+        id: `dropbox_${Date.now()}`,
+        title: file.name.replace(/\.(md|markdown|txt)$/i, ''),
+        content,
+        folderId: INITIAL_FOLDER_ID,
+        updatedAt: Date.now(),
+        hasCustomTitle: true,
+      };
+      setDocuments((prev) => [newDoc, ...prev]);
+      setActiveDocId(newDoc.id);
+      setShowFileBrowser(false);
+    } catch (error) {
+      alert('Failed to open file: ' + (error instanceof Error ? error.message : 'Unknown error'));
+    }
+  };
+
+  const handleSaveToDropbox = async () => {
+    if (!activeDoc) return;
+    if (settings.storageMode !== 'dropbox') return;
+
+    try {
+      // Sanitize the filename to remove invalid characters
+      const sanitizedTitle = activeDoc.title.replace(/[<>:"/\\|?*]/g, '-');
+      const fileName = `${sanitizedTitle}.md`;
+      const filePath = `/${fileName}`;
+
+      console.log('Saving to Dropbox:', filePath);
+      const dropboxSave = dropboxManager.writeFile(filePath, activeDoc.content);
+      toast.promise(dropboxSave, {
+        loading: 'Saving...',
+        success: 'Saved to Dropbox',
+        error: 'Failed to save to Dropbox',
+      });
+    } catch (error) {
+      console.error('Dropbox save error:', error);
+      toast.error('Failed to save to Dropbox: ' + (error instanceof Error ? error.message : 'Unknown error'));
+    }
+  };
+
+  const handleAuthComplete = () => {
+    setIsAuthenticating(false);
+    setSettings((s) => ({ ...s, storageMode: 'dropbox' }));
+  };
+
+  const handleAuthError = (error: string) => {
+    setAuthError(error);
+    setIsAuthenticating(false);
+  };
+
+  // Check if on auth callback page
+  const isAuthCallback = window.location.pathname === '/auth';
+
+  if (isAuthCallback && isAuthenticating) {
+    return <DropboxAuth onAuthComplete={handleAuthComplete} onError={handleAuthError} />;
+  }
+
   return (
     <div className="flex h-screen overflow-hidden">
       {/* Help Modal */}
       <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />
+
+      <Toaster />
 
       <ConfirmModal
         isOpen={deleteDocId !== null}
@@ -328,11 +427,22 @@ const App: React.FC = () => {
         onConfirm={handleConfirmDeleteDoc}
       />
 
+      {/* Dropbox Auth Modal */}
+      {isAuthCallback && isAuthenticating && (
+        <DropboxAuth onAuthComplete={handleAuthComplete} onError={handleAuthError} />
+      )}
+
+      {/* Dropbox File Browser */}
+      <DropboxFileBrowser
+        isOpen={showFileBrowser}
+        onClose={() => setShowFileBrowser(false)}
+        onSelectFile={handleSelectDropboxFile}
+      />
+
       {/* Sidebar - Fades out when typing */}
       <div
-        className={`flex-shrink-0 overflow-hidden transition-all duration-300 ease-in-out ${
-          settings.showSidebar ? 'w-0 md:w-72' : 'w-0'
-        } ${isTyping ? 'opacity-0 pointer-events-none delay-200' : 'opacity-100 delay-0'}`}
+        className={`flex-shrink-0 overflow-hidden transition-all duration-300 ease-in-out ${settings.showSidebar ? 'w-0 md:w-72' : 'w-0'
+          } ${isTyping ? 'opacity-0 pointer-events-none delay-200' : 'opacity-100 delay-0'}`}
       >
         <Sidebar
           documents={documents}
@@ -419,6 +529,48 @@ const App: React.FC = () => {
                 <ClipboardPen size={18} />
               </button>
             </Tooltip>
+
+            <div className="h-6 w-px bg-gray-200 dark:bg-gray-700 mx-1"></div>
+
+            <Tooltip
+              content={`Storage: ${settings.storageMode === 'local' ? 'Local' : 'Dropbox'}`}
+              position="bottom"
+            >
+              <button
+                onClick={handleSwitchStorageMode}
+                className={`p-2 rounded-md transition-colors ${settings.storageMode === 'dropbox'
+                  ? 'bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-300'
+                  : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400'
+                  }`}
+                aria-label={`Storage: ${settings.storageMode}`}
+                disabled={isAuthenticating}
+              >
+                <Database size={18} />
+              </button>
+            </Tooltip>
+
+            {settings.storageMode === 'dropbox' && (
+              <>
+                <Tooltip content="Open from Dropbox" position="bottom">
+                  <button
+                    onClick={() => setShowFileBrowser(true)}
+                    className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400 rounded-md"
+                    aria-label="Open file from Dropbox"
+                  >
+                    <FileText size={18} />
+                  </button>
+                </Tooltip>
+                <Tooltip content="Save to Dropbox" position="bottom">
+                  <button
+                    onClick={handleSaveToDropbox}
+                    className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400 rounded-md"
+                    aria-label="Save to Dropbox"
+                  >
+                    <Save size={18} />
+                  </button>
+                </Tooltip>
+              </>
+            )}
 
             <div className="h-6 w-px bg-gray-200 dark:bg-gray-700 mx-1"></div>
 

@@ -13,6 +13,8 @@ export interface Document {
   pastedRanges?: PastedRange[];
 }
 
+export type StorageMode = 'local' | 'dropbox';
+
 export interface AppSettings {
   theme: 'light' | 'dark';
   focusMode: boolean;
@@ -21,4 +23,5 @@ export interface AppSettings {
   showPreview: boolean;
   showSidebar: boolean;
   highlightPastedText: boolean;
+  storageMode: StorageMode;
 }
